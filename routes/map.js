@@ -6,16 +6,13 @@ const cmp = require('../lib/compare');
 const peru = require('../lib/peruData');
 const mexico = require('../lib/mexicoData');
 const argentina = require('../lib/argentinaData');
+const { jsonHandler } = require('../lib/errors');
 
 const router = express.Router();
 
-const wrap = (fn) => async (req, res) => {
-  try {
-    res.json(await fn(req));
-  } catch (e) {
-    res.status(e.status || 500).json({ error: e.message });
-  }
-};
+// 4xx (unknown persona, bad compare selection…) keep their message; anything else is
+// logged with its stack and answered with a generic 500 (no MySQL text to the browser).
+const wrap = jsonHandler('map');
 
 router.get('/api/map/departments', wrap((req) => data.getDepartments({ persona: req.query.persona })));
 router.get('/api/map/municipalities', wrap((req) => data.getMunicipalities({ persona: req.query.persona })));

@@ -282,12 +282,42 @@
     if (page) page.classList.remove('is-running');
   }
 
+  /* ---------- admin token for Revalidar / Recargar CSV ---------- */
+  // POST v1/validate and v1/load need the x-admin-token header (ADMIN_API_TOKEN on the
+  // server). The token is asked on the first 401 and kept for this browser tab only.
+  var TOKEN_KEY = 't4e-admin-token';
+  function getToken() {
+    try { return sessionStorage.getItem(TOKEN_KEY) || ''; } catch (e) { return ''; }
+  }
+  function setToken(t) {
+    try { if (t) sessionStorage.setItem(TOKEN_KEY, t); else sessionStorage.removeItem(TOKEN_KEY); } catch (e) { /* ignore */ }
+  }
+  function adminPost(url) {
+    function attempt(token, retries) {
+      var headers = { 'Content-Type': 'application/json', Accept: 'application/json' };
+      if (token) headers['x-admin-token'] = token;
+      return T4E.api(url, { method: 'POST', headers: headers, body: '{}' })
+        .then(function (r) { if (token) setToken(token); return r; }, function (e) {
+          if (e.status === 403) throw new Error('Esta operación está deshabilitada en este entorno: el servicio no tiene ADMIN_API_TOKEN.');
+          if (e.status !== 401) throw e;
+          setToken('');
+          if (retries <= 0) throw new Error('Token de administrador no válido.');
+          var t = window.prompt(token
+            ? 'Token de administrador no válido. Escríbalo de nuevo:'
+            : 'Esta operación requiere el token de administrador (ADMIN_API_TOKEN):');
+          if (!t || !t.trim()) throw new Error('Operación cancelada: falta el token de administrador.');
+          return attempt(t.trim(), retries - 1);
+        });
+    }
+    return attempt(getToken(), 2);
+  }
+
   function revalidate() {
     if (!$('#acc-btn-revalidate') || isBusy()) return;
     setBusy('#acc-btn-revalidate', 'Validando…');
     live('Revalidando el último lote…');
     showError(null);
-    T4E.api('v1/validate', { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: '{}' })
+    adminPost('v1/validate')
       .then(function (r) {
         live('Lote #' + r.batch_id + ' revalidado: ' + r.status + ', ' + r.errors + ' errores, ' + r.infos + ' excepciones');
         return refresh();
@@ -344,7 +374,7 @@
     showError(null);
     hideReload();
     var t0 = Date.now();
-    T4E.api('v1/load', { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: '{}' })
+    adminPost('v1/load')
       .then(function (r) {
         if (!alive) return;
         var secs = Math.round((Date.now() - t0) / 1000);

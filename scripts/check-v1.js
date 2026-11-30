@@ -11,7 +11,10 @@ app.use(require('../routes/v1'));
 function req(server, method, path) {
   return new Promise((resolve, reject) => {
     const { port } = server.address();
-    const r = http.request({ host: '127.0.0.1', port, method, path, headers: { 'Content-Type': 'application/json' } }, (res) => {
+    // POST /v1/validate needs the admin token (same env var the routes read).
+    const headers = { 'Content-Type': 'application/json' };
+    if (process.env.ADMIN_API_TOKEN) headers['x-admin-token'] = process.env.ADMIN_API_TOKEN;
+    const r = http.request({ host: '127.0.0.1', port, method, path, headers }, (res) => {
       let b = '';
       res.on('data', (c) => { b += c; });
       res.on('end', () => { try { resolve({ status: res.statusCode, body: JSON.parse(b) }); } catch (e) { reject(new Error(b.slice(0, 300))); } });

@@ -44,7 +44,11 @@
       // url must be relative, e.g. 'api/map/departments'
       return fetch(url.replace(/^\/+/, ''), Object.assign({ headers: { Accept: 'application/json' } }, opts || {}))
         .then(function (r) {
-          if (!r.ok) return r.text().then(function (t) { throw new Error('HTTP ' + r.status + ' ' + url + (t ? ': ' + t.slice(0, 200) : '')); });
+          if (!r.ok) return r.text().then(function (t) {
+            var err = new Error('HTTP ' + r.status + ' ' + url + (t ? ': ' + t.slice(0, 200) : ''));
+            err.status = r.status;
+            throw err;
+          });
           return r.json();
         });
     },

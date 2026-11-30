@@ -5,32 +5,43 @@
 //   GET  /v1/batches/latest  → latest load_batch + issue counts
 //   GET  /v1/issues          → validation_issue rows of a batch (?severity=error|info&batch_id=)
 //   POST /v1/load            → reloads the 27 CSVs (lib/loader.js), then validates
-//   GET  /v1/tables          → every table: COUNT(*), meta_sources source/year, has_geo
-//   GET  /v1/tables/:table/rows?page=&q= → 25-row pages (whitelisted table names only)
+//   GET  /v1/tables          → publishable tables: COUNT(*), meta_sources source/year, has_geo
+//   GET  /v1/tables/:table/rows?page=&q= → 25-row pages (publishable tables only)
+//   POST endpoints require x-admin-token; with it, the tables endpoints show every table.
+const crypto = require('crypto');
 const express = require('express');
 const pool = require('../db/pool');
 const { computeAcceptance } = require('../lib/acceptance');
 const { validateBatch } = require('../lib/validation');
-const { listTables, tableRows } = require('../lib/tables');
+const { listTables, tableRows, invalidateCache } = require('../lib/tables');
+const { httpError, jsonHandler } = require('../lib/errors');
+const { adminLimiter } = require('../lib/security');
+const { exclusive } = require('../lib/operations');
 
 const router = express.Router();
 
-// Only one write operation (validate / load) at a time.
-let busy = null;
+// Only one write operation (validate / load / reload-on-boot) at a time: lib/operations.js
+// (409 while another one runs, 503 while the service is shutting down).
 
-const wrap = (fn) => async (req, res) => {
-  try {
-    res.json(await fn(req, res));
-  } catch (e) {
-    console.error('[v1]', req.method, req.path, e.message);
-    res.status(e.status || 500).json({ error: e.message });
-  }
-};
+// 4xx keep their message; anything else is logged and answered with a generic 500.
+const wrap = jsonHandler('v1');
 
-function httpError(status, message) {
-  const e = new Error(message);
-  e.status = status;
-  return e;
+// Write endpoints (validate / load) are closed unless ADMIN_API_TOKEN is set in the
+// service env and the caller sends the same value in the x-admin-token header.
+// Without the variable they answer 403; loads then run only from scripts/load.js.
+// The same token unlocks the full table catalog in the Explorador de tablas.
+function hasAdminToken(req) {
+  const token = process.env.ADMIN_API_TOKEN;
+  if (!token) return false;
+  const sent = Buffer.from(String(req.get('x-admin-token') || ''));
+  const expected = Buffer.from(token);
+  return sent.length === expected.length && crypto.timingSafeEqual(sent, expected);
+}
+
+function requireAdmin(req, res, next) {
+  if (!process.env.ADMIN_API_TOKEN) return res.status(403).json({ error: 'Operación deshabilitada en este entorno' });
+  if (!hasAdminToken(req)) return res.status(401).json({ error: 'No autorizado' });
+  next();
 }
 
 async function latestBatch() {
@@ -73,9 +84,8 @@ router.get('/v1/acceptance', wrap(async () => {
   };
 }));
 
-router.post('/v1/validate', wrap(async (req) => {
-  if (busy) throw httpError(409, `Operación en curso: ${busy}`);
-  busy = 'validate';
+// adminLimiter runs before requireAdmin: wrong-token attempts count against the limit too.
+router.post('/v1/validate', adminLimiter, requireAdmin, wrap(async (req) => exclusive('validate', async () => {
   try {
     const batchId = req.body && req.body.batch_id ? Number(req.body.batch_id) : null;
     const r = await validateBatch(batchId);
@@ -90,9 +100,9 @@ router.post('/v1/validate', wrap(async (req) => {
       all_green: r.accepted,
     };
   } finally {
-    busy = null;
+    invalidateCache(); // validation_issue / load_batch row counts changed
   }
-}));
+})));
 
 router.get('/v1/batches/latest', wrap(async () => {
   const b = await latestBatch();
@@ -123,14 +133,14 @@ router.get('/v1/issues', wrap(async (req) => {
   return { batch_id: batchId, severity: sev || null, counts: { error: Number(c.e), info: Number(c.i) }, issues: rows };
 }));
 
-router.get('/v1/tables', wrap(async () => listTables()));
+// Anonymous callers see only the publishable tables (lib/tables.js PUBLIC_TABLES);
+// a valid x-admin-token shows every table, including pe_* and zone polygons.
+router.get('/v1/tables', wrap(async (req) => listTables({ admin: hasAdminToken(req) })));
 
 router.get('/v1/tables/:table/rows', wrap(async (req) =>
-  tableRows(req.params.table, req.query.page, req.query.q)));
+  tableRows(req.params.table, req.query.page, req.query.q, { admin: hasAdminToken(req) })));
 
-router.post('/v1/load', wrap(async () => {
-  if (busy) throw httpError(409, `Operación en curso: ${busy}`);
-  busy = 'load';
+router.post('/v1/load', adminLimiter, requireAdmin, wrap(async () => exclusive('load', async () => {
   try {
     const { loadAll } = require('../lib/loader');
     const logs = [];
@@ -145,8 +155,8 @@ router.post('/v1/load', wrap(async () => {
       log: logs.slice(-60),
     };
   } finally {
-    busy = null;
+    invalidateCache(); // every table was reloaded
   }
-}));
+})));
 
 module.exports = router;

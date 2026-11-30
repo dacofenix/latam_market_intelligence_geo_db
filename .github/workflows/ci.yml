@@ -1,0 +1,35 @@
+# Lint and unit tests on every push and pull request (hardening OPS-02 / QA-01).
+# The unit tests need no database. The smoke test (test/smoke.test.js) is skipped here:
+# it runs only against a live service, with SMOKE_BASE_URL set.
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint-and-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        # 20.x = the Node version of the think4ever runtime.
+        node-version: [20.x, 22.x]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+      - run: npm test
