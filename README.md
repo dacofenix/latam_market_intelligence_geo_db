@@ -1,6 +1,13 @@
 # LATAM_Market_Intelligence
 
-Geo DB Colombia (Node 20, Express, MySQL). La documentación de datos y fuentes está en `README_LATAM.md`.
+Geo DB Colombia (Node 20, Express, MySQL). La documentación de datos y fuentes está en `README_LATAM.md`. Todas las variables de entorno, con su valor por defecto, están en `.env.example`.
+
+## Base de datos: límites
+
+- El pool de MySQL (`db/pool.js`) acepta 10 conexiones y como máximo 50 peticiones en espera. Abrir una conexión tiene un tope de 10 s, y cada SELECT un tope de 15 s en el propio MySQL (`max_execution_time`). Las cargas y migraciones no tienen tope.
+- Si la base está ocupada o no responde, la API contesta 503 con `Retry-After: 5` en vez de un 500.
+- Las consultas del mapa se reintentan una vez si la conexión se cayó entre peticiones.
+- Los valores se cambian con las variables `DB_*` de `.env.example`. Al arrancar, el log del servicio muestra una línea `[db] límites: …` con los valores que quedaron activos.
 
 ## Pruebas y CI
 

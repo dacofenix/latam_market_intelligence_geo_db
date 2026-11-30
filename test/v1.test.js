@@ -130,6 +130,17 @@ describe('POST /v1/validate', () => {
     assert.equal((await post('/v1/validate', { token: TOKEN })).status, 200);
   });
 
+  test('base de datos lenta → 503 con Retry-After; el candado se libera', async (t) => {
+    t.mock.method(console, 'error', () => {});
+    validateImpl = async () => { throw Object.assign(new Error('maximum statement execution time exceeded'), { code: 'ER_QUERY_TIMEOUT', errno: 3024 }); };
+    const res = await fetch(`${base}/v1/validate`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-admin-token': TOKEN }, body: '{}' });
+    assert.equal(res.status, 503);
+    assert.equal(res.headers.get('retry-after'), '5');
+    assert.match((await res.json()).error, /ocupada o no responde/);
+    validateImpl = async () => ({ batchId: 9, status: 'validated', errors: 0, infos: 0, passed: 1, total: 1, axis: { ok: true }, accepted: true });
+    assert.equal((await post('/v1/validate', { token: TOKEN })).status, 200);
+  });
+
   test('JSON mal formado → 400 claro, sin validar', async () => {
     const r = await post('/v1/validate', { token: TOKEN, body: '{"batch_id":' });
     assert.deepEqual(r, { status: 400, body: { error: 'El cuerpo de la petición no es JSON válido' } });

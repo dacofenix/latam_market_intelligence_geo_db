@@ -3,14 +3,18 @@
 // else is answered with a generic text and an error_id, and the details stay in the log.
 const { describe, test } = require('node:test');
 const assert = require('node:assert/strict');
-const { httpError, isClientError, jsonHandler, errorHandler, GENERIC_MESSAGE } = require('../lib/errors');
+const {
+  httpError, isClientError, isTransientDbError, jsonHandler, errorHandler, GENERIC_MESSAGE, BUSY_MESSAGE,
+} = require('../lib/errors');
 
 const req = { method: 'GET', originalUrl: '/v1/prueba' };
 function fakeRes() {
   return {
     statusCode: 200,
     body: undefined,
+    headers: {},
     headersSent: false,
+    set(name, value) { this.headers[name] = value; return this; },
     status(code) { this.statusCode = code; return this; },
     json(body) { this.body = body; this.headersSent = true; return this; },
   };
@@ -60,6 +64,37 @@ describe('jsonHandler', () => {
     assert.match(res.body.error_id, /^[0-9a-f-]{36}$/);
     assert.doesNotMatch(JSON.stringify(res.body), /Access denied|10\.0\.0\.5/);
     assert.ok(logged.some((l) => l.includes(res.body.error_id) && l.includes('Access denied')));
+  });
+});
+
+describe('fallas pasajeras de la base de datos → 503', () => {
+  const dbError = (props) => Object.assign(new Error(props.message || 'db'), props);
+
+  test('cola llena, SELECT cortado, timeout, conexión rechazada o perdida', () => {
+    for (const e of [
+      dbError({ message: 'Queue limit reached.' }),
+      dbError({ code: 'ER_QUERY_TIMEOUT', errno: 3024 }),
+      dbError({ code: 'ETIMEDOUT' }),
+      dbError({ code: 'ECONNREFUSED' }),
+      dbError({ code: 'PROTOCOL_CONNECTION_LOST' }),
+      dbError({ code: 'ER_CON_COUNT_ERROR' }),
+    ]) assert.equal(isTransientDbError(e), true, e.code || e.message);
+    for (const e of [dbError({ code: 'ER_NO_SUCH_TABLE' }), dbError({ code: 'ER_PARSE_ERROR' }), new Error('x'), null]) {
+      assert.equal(isTransientDbError(e), false);
+    }
+  });
+
+  test('responde 503 con Retry-After y error_id, sin el detalle del driver', async (t) => {
+    t.mock.method(console, 'error', () => {});
+    const res = fakeRes();
+    await jsonHandler('t')(async () => {
+      throw dbError({ code: 'ER_QUERY_TIMEOUT', errno: 3024, message: 'Query execution was interrupted, maximum statement execution time exceeded' });
+    })(req, res);
+    assert.equal(res.statusCode, 503);
+    assert.equal(res.headers['Retry-After'], '5');
+    assert.equal(res.body.error, BUSY_MESSAGE);
+    assert.ok(res.body.error_id);
+    assert.doesNotMatch(JSON.stringify(res.body), /maximum statement/);
   });
 });
 
